@@ -3,6 +3,7 @@ package reddit
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 )
 
@@ -41,19 +42,30 @@ func (b *baseClient) Do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 
+	// A non-200 answer is still a response with a body; leaving it unread keeps the
+	// keep-alive connection out of the pool, so a burst of 503s slowly opens a new TCP
+	// (and TLS) connection per request. Drain before turning the status into an error.
+	drain := func() { _, _ = io.Copy(io.Discard, resp.Body) }
+
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusForbidden:
+		drain()
 		return nil, PermissionDeniedErr
 	case http.StatusServiceUnavailable:
+		drain()
 		return nil, BusyErr
 	case http.StatusTooManyRequests:
+		drain()
 		return nil, RateLimitErr
 	case http.StatusBadGateway:
+		drain()
 		return nil, GatewayErr
 	case http.StatusGatewayTimeout:
+		drain()
 		return nil, GatewayTimeoutErr
 	default:
+		drain()
 		return nil, fmt.Errorf("bad response code: %d", resp.StatusCode)
 	}
 
